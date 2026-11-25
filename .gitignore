@@ -1,0 +1,12 @@
+.venv/
+.deps/
+__pycache__/
+output/
+/backgrounds/
+threads-state.json
+
+# Folders containing video, images, and audio
+Source/
+images/
+musics/
+threads_video/studio/backgrounds/

@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Tạo video dọc từ bài Threads với giọng đọc tiếng Việt.">
+  <meta name="color-scheme" content="light">
+  <title>ThreadCut Studio</title>
+  <link rel="stylesheet" href="/static/studio.css">
+  <script src="/static/studio.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a href="/" class="brand" aria-label="ThreadCut Studio">
+        <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#studio"></use></svg></span>
+        <span>ThreadCut<span class="brand-divider"></span><span class="brand-studio">Studio</span></span>
+      </a>
+      <div class="header-actions">
+        <span id="connection" class="connection" hidden><span></span>Chạy trên máy</span>
+        <button class="button button-light" id="use-demo" type="button">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#spark"></use></svg>Dùng bài mẫu
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="intro">
+      <h1>Tạo video từ Threads</h1>
+      <p>Dán liên kết, chọn video nền và xuất video dọc với giọng đọc tiếng Việt.</p>
+      <nav class="workflow" aria-label="Các bước tạo video">
+        <a href="#source" id="step-source" aria-current="step">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#link"></use></svg>Nguồn bài
+        </a>
+        <span aria-hidden="true"></span>
+        <a href="#background" id="step-edit">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#film"></use></svg>Bản dựng
+        </a>
+        <span aria-hidden="true"></span>
+        <a href="#export" id="step-export">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#download"></use></svg>Xuất video
+        </a>
+      </nav>
+    </div>
+
+    <div class="workspace">
+      <div class="settings">
+        <section id="source" class="panel">
+          <div class="section-heading">
+            <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#link"></use></svg></span>
+            <div><h2>Nguồn bài viết</h2><p>Lấy bài và bình luận nhiều tim từ Threads.</p></div>
+          </div>
+          <form id="source-form" novalidate>
+            <label for="thread-url">Liên kết Threads</label>
+            <div class="url-row">
+              <input id="thread-url" type="url" inputmode="url" maxlength="2048" placeholder="https://www.threads.com/@tentaikhoan/post/…" required aria-describedby="source-error">
+              <button class="button button-dark" id="fetch-post" type="submit">Lấy bài</button>
+            </div>
+            <p class="error" id="source-error" role="alert" hidden></p>
+            <div class="source-options">
+              <div class="field">
+                <label for="top-comments">Số bình luận</label>
+                <div class="number-row">
+                  <input id="top-comments" type="number" min="0" max="50" step="1" value="5" required aria-describedby="top-hint">
+                  <span id="top-hint" class="hint">Nhập 0 nếu chỉ muốn lấy bài chính.</span>
+                </div>
+              </div>
+              <details id="advanced">
+                <summary>Tùy chọn lấy bài <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron"></use></svg></summary>
+                <div class="advanced-options">
+                  <div class="field">
+                    <label for="scroll-count">Số lần cuộn tải thêm</label>
+                    <input id="scroll-count" type="number" min="0" max="30" step="1" value="10" required>
+                  </div>
+                  <label class="checkbox"><input id="use-session" type="checkbox" disabled>Dùng phiên Threads đã lưu</label>
+                  <p class="hint" id="session-hint">Tùy chọn có khi bạn đã lưu phiên bằng lệnh login.</p>
+                </div>
+              </details>
+            </div>
+            <div id="collection-status" class="status-note" role="status" hidden></div>
+          </form>
+        </section>
+
+        <section id="editor" class="panel" hidden>
+          <div class="section-heading">
+            <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#text"></use></svg></span>
+            <div><h2>Chỉnh nội dung</h2><p id="content-summary"></p></div>
+            <button type="button" class="button button-light section-action" id="download-json">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#download"></use></svg>JSON
+            </button>
+          </div>
+          <label for="post-text">Bài viết chính</label>
+          <textarea id="post-text" rows="4" maxlength="16000"></textarea>
+          <div id="comments"></div>
+        </section>
+
+        <section id="background" class="panel">
+          <div class="section-heading">
+            <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#film"></use></svg></span>
+            <div><h2>Video nền</h2><p>Chọn clip có sẵn hoặc dùng nền mẫu.</p></div>
+          </div>
+          <input id="background-file" class="visually-hidden" tabindex="-1" type="file" accept=".mp4,.mov,.mkv,.webm">
+          <button class="dropzone" id="choose-file" type="button">
+            <span class="upload-mark"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#upload"></use></svg></span>
+            <span><strong id="upload-title">Chọn hoặc kéo thả video</strong><small id="upload-info">MP4, MOV, MKV hoặc WebM · Tối đa 512 MB</small></span>
+          </button>
+          <p class="error" id="file-error" role="alert" hidden></p>
+          <fieldset class="background-options">
+            <legend class="visually-hidden">Nguồn video nền</legend>
+            <label class="background-option">
+              <input type="radio" name="background" value="sample" checked>
+              <img class="background-thumb" src="/static/coastal-road.webp" alt="">
+              <span><strong>Nền mẫu</strong><small>Đường ven biển</small></span>
+            </label>
+            <label class="background-option">
+              <input type="radio" id="library-option" name="background" value="library">
+              <span class="folder-thumb"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg></span>
+              <span><strong>Thư mục nền</strong><small id="library-count">backgrounds/</small></span>
+            </label>
+            <input type="radio" class="visually-hidden" tabindex="-1" id="upload-option" name="background" value="upload" aria-label="Dùng tệp video đã chọn" hidden>
+          </fieldset>
+          <div class="folder-field">
+            <label class="checkbox">
+              <input type="radio" id="folder-option" name="background" value="folder">Dùng thư mục video nền riêng
+            </label>
+            <div class="url-row">
+              <input type="text" class="folder-path" id="background-folder" spellcheck="false" aria-label="Đường dẫn thư mục video nền" aria-describedby="background-folder-status" placeholder="Dán đường dẫn thư mục">
+              <button type="button" class="button button-light" id="choose-background-folder">
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg>Chọn thư mục
+              </button>
+            </div>
+            <p class="hint" id="background-folder-status" role="status">Studio chọn một video và cắt đoạn vừa đủ cho bản xuất.</p>
+          </div>
+        </section>
+
+        <section id="photo-sound" class="panel">
+          <div class="section-heading">
+            <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg></span>
+            <div><h2>Hiệu ứng khi ảnh xuất hiện</h2><p>Chọn ngẫu nhiên một âm thanh cho mỗi ảnh đính kèm.</p></div>
+          </div>
+          <label for="photo-sounds-folder">Thư mục hiệu ứng âm thanh</label>
+          <div class="url-row">
+            <input type="text" class="folder-path" id="photo-sounds-folder" spellcheck="false" aria-describedby="photo-sounds-folder-status" placeholder="Dán đường dẫn thư mục">
+            <button type="button" class="button button-light" id="choose-photo-sounds-folder">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg>Chọn thư mục
+            </button>
+          </div>
+          <p class="hint" id="photo-sounds-folder-status" role="status">Để trống nếu muốn ảnh xuất hiện trong im lặng.</p>
+        </section>
+
+        <section id="voice" class="panel">
+          <div class="section-heading">
+            <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#mic"></use></svg></span>
+            <div><h2>Giọng đọc</h2><p>Chọn Emma cho nội dung có cả tiếng Việt và tiếng Anh.</p></div>
+          </div>
+          <div class="voice-options">
+            <div class="field">
+              <label for="voice-select">Giọng đọc</label>
+              <div class="select-wrap"><select id="voice-select">
+                <option value="vi-VN-HoaiMyNeural">Hoài My · Nữ</option>
+                <option value="vi-VN-NamMinhNeural">Nam Minh · Nam</option>
+                <option value="en-US-EmmaMultilingualNeural">Emma · Việt–Anh</option>
+              </select><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron"></use></svg></div>
+            </div>
+            <div class="field">
+              <div class="range-label"><label for="speech-rate">Tốc độ đọc</label><output id="rate-value" for="speech-rate">Chuẩn</output></div>
+              <input id="speech-rate" type="range" min="-25" max="25" step="5" value="0">
+              <div class="range-ends" aria-hidden="true"><span>Chậm</span><span>Nhanh</span></div>
+            </div>
+          </div>
+          <label class="checkbox voice-fallback">
+            <input id="voice-fallback" type="checkbox" checked>
+            Dùng giọng còn lại cho từng thẻ bị lỗi
+          </label>
+          <label class="checkbox voice-recovery">
+            <input id="silent-on-error" type="checkbox" checked>
+            Giữ bình luận dưới dạng chữ nếu không tạo được giọng
+          </label>
+        </section>
+        <section id="meme" class="panel">
+          <div class="section-heading">
+            <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#spark"></use></svg></span>
+            <div><h2>Meme sau bài viết</h2><p>Chèn một ảnh và một âm thanh ngẫu nhiên trước phần bình luận.</p></div>
+          </div>
+          <div class="field">
+            <label for="meme-theme">Chủ đề</label>
+            <div class="select-wrap">
+              <select id="meme-theme" aria-describedby="meme-status">
+                <option value="">Không chèn meme</option>
+                <option value="hai">Hài</option>
+                <option value="cam-dong">Cảm động</option>
+                <option value="suy-ngam">Suy ngẫm</option>
+                <option value="custom">Thư mục tự chọn</option>
+              </select>
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron"></use></svg>
+            </div>
+            <p class="hint meme-status" id="meme-status" role="status"></p>
+          </div>
+          <div id="meme-folder-fields" hidden>
+            <div class="folder-field">
+              <label for="meme-images-folder">Thư mục ảnh meme</label>
+              <div class="url-row">
+                <input type="text" class="folder-path" id="meme-images-folder" spellcheck="false" aria-describedby="meme-images-folder-status" placeholder="Dán đường dẫn thư mục">
+                <button type="button" class="button button-light" id="choose-meme-images-folder">
+                  <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg>Chọn thư mục
+                </button>
+              </div>
+              <p class="hint" id="meme-images-folder-status" role="status"></p>
+            </div>
+            <div class="folder-field">
+              <label for="meme-sounds-folder">Thư mục âm thanh meme</label>
+              <div class="url-row">
+                <input type="text" class="folder-path" id="meme-sounds-folder" spellcheck="false" aria-describedby="meme-sounds-folder-status" placeholder="Dán đường dẫn thư mục">
+                <button type="button" class="button button-light" id="choose-meme-sounds-folder">
+                  <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg>Chọn thư mục
+                </button>
+              </div>
+              <p class="hint" id="meme-sounds-folder-status" role="status"></p>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="preview" id="export" aria-labelledby="preview-title">
+        <div class="preview-head">
+          <div><h2 id="preview-title">Xem trước</h2><p id="preview-mode">Bố cục mẫu</p></div>
+          <span class="format"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#phone"></use></svg>9:16</span>
+        </div>
+        <div class="stage">
+          <div class="phone">
+            <div class="phone-screen" id="mock-preview">
+              <div class="screen-photo"></div>
+              <video id="background-preview" muted playsinline loop hidden></video>
+              <div class="screen-shade"></div>
+              <div class="mock-card">
+                <div class="mock-label"><span></span>BÀI VIẾT THREADS</div>
+                <div class="mock-author">
+                  <span class="mock-avatar" id="mock-initial">M</span><img id="mock-avatar" alt="" hidden>
+                  <span><strong id="mock-name">Minh</strong><small id="mock-time"></small></span>
+                </div>
+                <div id="mock-text" class="mock-text">Sáng nay mình thử đi bộ qua một con đường khác để tới chỗ làm.</div>
+                <img id="mock-image" class="mock-image" alt="Ảnh đính kèm" hidden>
+                <div class="mock-counters">
+                  <span id="mock-like"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#heart"></use></svg><span>128</span></span>
+                  <span id="mock-replies"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#message"></use></svg><span>2</span></span>
+                </div>
+              </div>
+            </div>
+            <video id="final-video" class="final-video" controls playsinline preload="metadata" hidden aria-label="Video đã tạo"></video>
+          </div>
+        </div>
+        <div class="preview-foot">
+          <div class="specs"><span>1080 × 1920</span><span>30 fps</span><span>MP4 + SRT</span></div>
+          <div id="render-progress" class="render-progress" hidden>
+            <div><span role="status" id="render-phase"></span><span id="render-percent"></span></div>
+            <progress id="progress-bar" max="100" value="0" aria-label="Tiến độ dựng video"></progress>
+          </div>
+          <p class="error render-error" id="render-error" role="alert" hidden></p>
+          <button class="button button-export" id="render-button" type="button">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#spark"></use></svg><span>Tạo video</span>
+          </button>
+          <div class="downloads" id="downloads" hidden>
+            <a class="button button-export" id="download-video" download>
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#download"></use></svg>Tải MP4
+            </a>
+            <a class="button button-secondary" id="download-srt" download>Tải SRT</a>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

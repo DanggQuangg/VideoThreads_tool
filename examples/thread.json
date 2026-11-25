@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "source_url": null,
+  "post": {
+    "author": {
+      "username": "minh.di.bo",
+      "name": "Minh",
+      "avatar_url": null,
+      "avatar_path": null
+    },
+    "created_at": "2025-05-18T01:30:00Z",
+    "text": "Sáng nay mình thử đi bộ qua một con đường khác để tới chỗ làm. Hóa ra ở cuối phố có một tiệm bánh mở từ sáu giờ.",
+    "images": [],
+    "metrics": {
+      "likes": 128,
+      "replies": 2,
+      "reposts": 6
+    },
+    "metrics_approximate": []
+  },
+  "comments": [
+    {
+      "author": {
+        "username": "thao",
+        "name": "Thảo"
+      },
+      "text": "Một con đường mới mà có bánh nóng thì đáng đi vòng thêm năm phút.",
+      "images": [],
+      "metrics": {
+        "likes": 24
+      }
+    },
+    {
+      "author": {
+        "username": "vinh",
+        "name": "Vinh"
+      },
+      "text": "Mai bạn nhớ hỏi tiệm có bánh mì bơ tỏi không nhé!",
+      "images": [],
+      "metrics": {
+        "likes": 9
+      }
+    }
+  ]
+}
