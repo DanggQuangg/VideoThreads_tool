@@ -3,6 +3,7 @@ from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
+from math import ceil
 from pathlib import Path
 import random
 import re
@@ -14,9 +15,11 @@ from imageio_ffmpeg import get_ffmpeg_exe
 from PIL import Image
 
 from .cards import BODY_HEIGHT, BODY_WIDTH, COUNTERS, HEIGHT, WIDTH, Card, Fonts, contain, layout_text, photo_frame, read_image
-from .media import SOUND_EXTENSIONS, VIDEO_EXTENSIONS, media_files, sound_pcm, video_duration
+from .media import SOUND_EXTENSIONS, VIDEO_EXTENSIONS, media_files, sound_pcm, trim_fade_pcm, video_duration
 from .memes import ROOT as MEME_ROOT, prepare_meme
-from .speech import FPS, SAMPLES_PER_FRAME, VOICE_NAMES, Narration, SpeechError, ffmpeg, reveal_points, synthesize, write_audio_track
+from .speech import FPS, SAMPLES_PER_FRAME, VOICE_NAMES, Narration, SpeechError, ffmpeg, reveal_points, synthesize, write_audio_track, write_layered_audio_track
+
+TRANSITIONS_DIR = Path(__file__).resolve().with_name("studio") / "transitions"
 
 
 @dataclass
@@ -27,6 +30,7 @@ class Entry:
     photos: list[Image.Image]
     label: str
     main: bool
+    sound_pcm: bytes | None = None
 
 
 @dataclass
@@ -43,6 +47,8 @@ class Timeline:
         self.clips = []
         self.captions = []
         self.photo_events = []
+        self.sound_events = []
+        self.cut_frames = []
 
     def add(self, image: Image.Image, frames: int) -> None:
         name = f"frame-{len(self.images):06d}.png"
@@ -76,22 +82,166 @@ class Timeline:
         maximum = max(frames for _, frames in self.photo_events) / FPS
         decoded = {}
         clips = []
+        pool: list[Path] = []
+        last_path: Path | None = None
         for start, frames in self.photo_events:
             while sounds:
-                path = rng.choice(sounds)
+                if not pool:
+                    pool = list(sounds)
+                    rng.shuffle(pool)
+                    if len(pool) > 1 and pool[-1] == last_path:
+                        pool[0], pool[-1] = pool[-1], pool[0]
+                path = pool.pop()
                 if path not in decoded:
                     try:
                         decoded[path] = sound_pcm(executable, path, maximum)
                     except RuntimeError:
                         decoded[path] = b""
                 if pcm := decoded[path]:
+                    last_path = path
                     clips.append((start, Narration(pcm[:frames * SAMPLES_PER_FRAME * 2], frames, [])))
                     break
                 sounds.remove(path)
+                pool = [item for item in pool if item != path]
             else:
                 raise ValueError("Không đọc được hiệu ứng âm thanh nào trong thư mục đã chọn.")
         write_audio_track(self.work / "photo-sounds.wav", clips, self.frames)
         return True
+
+    def write_comment_sounds(self) -> bool:
+        if not self.sound_events:
+            return False
+        clips = [(start, Narration(pcm, ceil(len(pcm) / (2 * SAMPLES_PER_FRAME)), []))
+                 for start, pcm in self.sound_events]
+        write_audio_track(self.work / "comment-sounds.wav", clips, self.frames)
+        return True
+
+    def write_transition_sounds(self, executable: str, transitions_dir: Path = TRANSITIONS_DIR) -> bool:
+        if not self.cut_frames or not transitions_dir.is_dir():
+            return False
+        layers = load_transition_layers(executable, transitions_dir)
+        events = build_transition_events(self.cut_frames, layers)
+        if not events:
+            return False
+        write_layered_audio_track(self.work / "transition-sounds.wav", events, self.frames)
+        return True
+
+
+def load_transition_layers(executable: str, transitions_dir: Path = TRANSITIONS_DIR) -> dict[str, bytes]:
+    if not transitions_dir.is_dir():
+        return {}
+    layers: dict[str, bytes] = {}
+    for name in ("whoosh", "impact", "reverb"):
+        matches = [p for p in sorted(transitions_dir.iterdir())
+                   if p.is_file() and p.stem.lower() == name and p.suffix.lower() in SOUND_EXTENSIONS]
+        if matches:
+            try:
+                layers[name] = sound_pcm(executable, matches[0])
+            except RuntimeError:
+                pass
+    return layers
+
+
+def build_transition_events(cut_frames: list[int], layers: dict[str, bytes]) -> list[tuple[int, bytes, float]]:
+    if not layers or not cut_frames:
+        return []
+    pre_frames = round(0.33 * FPS)
+    events: list[tuple[int, bytes, float]] = []
+    for cut in cut_frames:
+        if whoosh := layers.get("whoosh"):
+            events.append((max(0, cut - pre_frames), whoosh, 0.70))
+        if impact := layers.get("impact"):
+            events.append((cut, impact, 0.65))
+        if reverb := layers.get("reverb"):
+            events.append((cut, reverb, 0.50))
+    return events
+
+
+def scan_music_library(root: Path) -> tuple[dict[str, list[Path]], list[Path]]:
+    musics_dir = root / "musics"
+    if not musics_dir.is_dir():
+        return {}, []
+    by_theme: dict[str, list[Path]] = {}
+    all_files: list[Path] = []
+    for child in sorted(musics_dir.iterdir()):
+        if child.is_dir():
+            files = sorted(p.resolve() for p in child.rglob("*")
+                           if p.is_file() and p.suffix.lower() in SOUND_EXTENSIONS)
+            if files:
+                by_theme[child.name] = files
+                all_files.extend(files)
+        elif child.is_file() and child.suffix.lower() in SOUND_EXTENSIONS:
+            resolved = child.resolve()
+            by_theme.setdefault("", []).append(resolved)
+            all_files.append(resolved)
+    return by_theme, all_files
+
+
+def resolve_comment_sounds(entries: list[Entry], meme_root: Path, photo_sounds: Path | None,
+                           executable: str, rng: random.Random) -> None:
+    by_theme, library_all = scan_music_library(meme_root)
+    custom_sounds = media_files(photo_sounds, SOUND_EXTENSIONS) if photo_sounds is not None else []
+    all_pool = list(dict.fromkeys([*custom_sounds, *library_all]))
+    decoded: dict[Path, bytes] = {}
+    bags: dict[str, list[Path]] = {}
+    last_picked: Path | None = None
+
+    def decode_sound(path: Path) -> bytes:
+        resolved = path.resolve()
+        if resolved not in decoded:
+            try:
+                decoded[resolved] = sound_pcm(executable, resolved)
+            except RuntimeError:
+                decoded[resolved] = b""
+        return decoded[resolved]
+
+    def pick_from(pool_key: str, candidates: list[Path], label: str) -> bytes:
+        nonlocal last_picked
+        available = list(candidates)
+        while available:
+            bag = bags.get(pool_key)
+            if not bag:
+                bag = list(available)
+                rng.shuffle(bag)
+                if len(bag) > 1 and bag[-1] == last_picked:
+                    bag[0], bag[-1] = bag[-1], bag[0]
+                bags[pool_key] = bag
+            choice = bag.pop()
+            if choice not in available:
+                continue
+            if pcm := decode_sound(choice):
+                last_picked = choice
+                return pcm
+            available.remove(choice)
+            bags[pool_key] = [p for p in bag if p != choice]
+        raise ValueError(f"Không đọc được hiệu ứng âm thanh phù hợp cho {label.lower()}.")
+
+    for item in entries:
+        spec = item.entry.get("sound")
+        if not isinstance(spec, str) or not spec.strip():
+            continue
+        spec = spec.strip()
+        if spec == "__random__":
+            if not all_pool:
+                raise ValueError(f"Chưa có tệp âm thanh nào để chọn ngẫu nhiên cho {item.label.lower()}.")
+            item.sound_pcm = pick_from("__all__", all_pool, item.label)
+        elif spec.startswith("__random__:"):
+            group = spec.split(":", 1)[1]
+            pool = custom_sounds if group == "custom" else by_theme.get(group, [])
+            if not pool:
+                raise ValueError(f"Chưa có tệp âm thanh nào trong nhóm '{group}' cho {item.label.lower()}.")
+            item.sound_pcm = pick_from(f"group:{group}", pool, item.label)
+        else:
+            candidate = Path(spec)
+            if not candidate.is_absolute():
+                candidate = meme_root / candidate
+            if not candidate.is_file() or candidate.suffix.lower() not in SOUND_EXTENSIONS:
+                raise ValueError(f"Không tìm thấy hiệu ứng âm thanh '{spec}' cho {item.label.lower()}.")
+            pcm = decode_sound(candidate)
+            if not pcm:
+                raise ValueError(f"Không đọc được tệp âm thanh '{candidate.name}' cho {item.label.lower()}.")
+            last_picked = candidate.resolve()
+            item.sound_pcm = pcm
 
 
 def load_document(path: Path) -> tuple[dict, list[dict]]:
@@ -117,6 +267,8 @@ def load_document(path: Path) -> tuple[dict, list[dict]]:
             raise ValueError(f"{label}.metrics cần chứa số nguyên không âm hoặc null.")
         if entry.get("created_at") is not None and not isinstance(entry["created_at"], str):
             raise ValueError(f"{label}.created_at cần là chuỗi hoặc null.")
+        if entry.get("sound") is not None and not isinstance(entry["sound"], str):
+            raise ValueError(f"{label}.sound cần là chuỗi hoặc null.")
         images = entry.get("images", [])
         if not isinstance(images, list) or any(
             not isinstance(item, dict) or (item.get("path") is not None and not isinstance(item["path"], str))
@@ -163,6 +315,9 @@ def display_entry(item: Entry, narration: Narration, fonts: Fonts, timeline: Tim
             inline = contain(photos[0], (BODY_WIDTH, room))
             photos = photos[1:]
 
+    sfx_frames = ceil(len(item.sound_pcm) / (2 * SAMPLES_PER_FRAME)) if item.sound_pcm else 0
+    max_sfx_frames = round(2.5 * FPS)
+
     if text:
         audio_start = timeline.frames
         timeline.clips.append((audio_start, narration))
@@ -204,9 +359,20 @@ def display_entry(item: Entry, narration: Narration, fonts: Fonts, timeline: Tim
                     visible = revealed_chars[previous] if previous >= 0 else 0
                     caption_time = times[bisect_right(times, frame) - 1]
                     timeline.add(card.frame(visible, captions[caption_time]), next_frame - frame)
-        timeline.add(card.frame(len(text)), 9)
-    for photo in photos:
+        tail_frames = max(9, min(sfx_frames, max_sfx_frames)) if sfx_frames else 9
+        sfx_start = timeline.frames
+        timeline.add(card.frame(len(text)), tail_frames)
+        if item.sound_pcm:
+            trimmed = trim_fade_pcm(item.sound_pcm, tail_frames)
+            if trimmed:
+                timeline.sound_events.append((sfx_start, trimmed))
+    for index, photo in enumerate(photos):
         frames = round(2.6 * FPS)
+        if not text and index == 0 and sfx_frames:
+            frames = max(frames, min(sfx_frames, max_sfx_frames))
+            trimmed = trim_fade_pcm(item.sound_pcm, frames)
+            if trimmed:
+                timeline.sound_events.append((timeline.frames, trimmed))
         timeline.photo_events.append((timeline.frames, frames))
         timeline.add(photo_frame(photo), frames)
 
@@ -248,9 +414,12 @@ async def compose(entries: list[Entry], fonts: Fonts, timeline: Timeline,
                 frames = max(3 * FPS, round(len(item.text.split()) / 3 * FPS))
                 narration = Narration(b"", frames, reveal_points(item.text, [], frames))
                 print(f"Giữ chữ cho {item.label.lower()}; Edge TTS chưa tạo được âm thanh.", file=sys.stderr)
+        if number > 1:
+            timeline.cut_frames.append(timeline.frames)
         display_entry(item, narration, fonts, timeline)
         if item.main and meme:
             frame, pcm, frames = meme
+            timeline.cut_frames.append(timeline.frames)
             timeline.clips.append((timeline.frames, Narration(pcm, frames, [])))
             timeline.add(frame, frames)
     return report
@@ -262,7 +431,11 @@ def render_video(source: Path, backgrounds: Path, output: Path, voice: str, rate
                  fallback_voice: str | None = None, speech_cache: Path | None = None,
                  meme_theme: str = "", meme_root: Path = MEME_ROOT,
                  photo_sounds: Path | None = None, meme_images: Path | None = None,
-                 meme_sounds: Path | None = None, silent_on_error: bool = False) -> RenderReport:
+                 meme_sounds: Path | None = None, meme_image: Path | None = None,
+                 meme_sound: Path | None = None, bgm_file: Path | None = None,
+                 bgm_folder: Path | None = None, bgm_random: bool = False,
+                 bgm_volume: float = 0.20, transition_sfx: bool = False,
+                 silent_on_error: bool = False) -> RenderReport:
     if source.suffix.lower() != ".json":
         raise ValueError("Đầu vào render cần là tệp .json.")
     if output.suffix.lower() != ".mp4":
@@ -281,7 +454,22 @@ def render_video(source: Path, backgrounds: Path, output: Path, voice: str, rate
     fonts = Fonts(font, font_bold)
     entries = build_entries(source, post, comments)
     executable = get_ffmpeg_exe()
-    meme = (prepare_meme(meme_theme, meme_root, executable, rng, image_folder=meme_images, sound_folder=meme_sounds)
+    chosen_bgm: Path | None = None
+    if bgm_file is not None:
+        if not bgm_file.is_file() or bgm_file.suffix.lower() not in SOUND_EXTENSIONS:
+            raise ValueError(f"Không tìm thấy tệp nhạc nền '{bgm_file.name}'.")
+        chosen_bgm = bgm_file.resolve()
+    elif bgm_random or bgm_folder is not None:
+        bgm_dir = bgm_folder if bgm_folder is not None else (meme_root / "bgm")
+        bgm_pool = media_files(bgm_dir, SOUND_EXTENSIONS)
+        if not bgm_pool:
+            raise ValueError(f"Chưa có tệp nhạc nền phù hợp trong {bgm_dir}.")
+        chosen_bgm = rng.choice(bgm_pool)
+
+    resolve_comment_sounds(entries, meme_root, photo_sounds, executable, rng)
+    meme = (prepare_meme(meme_theme, meme_root, executable, rng,
+                         image_folder=meme_images, sound_folder=meme_sounds,
+                         image_file=meme_image, sound_file=meme_sound)
             if meme_theme else None)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="threads-video-", dir=output.parent.resolve()) as temp:
@@ -291,7 +479,9 @@ def render_video(source: Path, backgrounds: Path, output: Path, voice: str, rate
                                      meme, fallback_voice=fallback_voice, silent_on_error=silent_on_error))
         timeline.write()
         timeline.write_srt()
-        has_effects = timeline.write_photo_sounds(sounds, executable, rng)
+        has_photo_effects = timeline.write_photo_sounds(sounds, executable, rng)
+        has_comment_effects = timeline.write_comment_sounds()
+        has_transition_effects = timeline.write_transition_sounds(executable) if transition_sfx else False
         crop = (
             f"scale=w='if(gte(dar,{WIDTH}/{HEIGHT}),ceil({HEIGHT}*dar/2)*2,{WIDTH})'"
             f":h='if(gte(dar,{WIDTH}/{HEIGHT}),{HEIGHT},ceil({WIDTH}/dar/2)*2)',"
@@ -300,14 +490,43 @@ def render_video(source: Path, backgrounds: Path, output: Path, voice: str, rate
         )
         filters = f"[0:V:0]{crop}[bg];[1:v]fps={FPS},format=rgba[cards];[bg][cards]overlay=0:0[out]"
         effect_input = []
+        audio_inputs = ["[2:a:0]"]
+        audio_weights = ["1"]
+        next_input = 3
+        if has_photo_effects:
+            effect_input.extend(["-i", "photo-sounds.wav"])
+            audio_inputs.append(f"[{next_input}:a:0]")
+            audio_weights.append("0.35")
+            next_input += 1
+        if has_comment_effects:
+            effect_input.extend(["-i", "comment-sounds.wav"])
+            audio_inputs.append(f"[{next_input}:a:0]")
+            audio_weights.append("0.85")
+            next_input += 1
+        duration = timeline.frames / FPS
+        if has_transition_effects:
+            effect_input.extend(["-i", "transition-sounds.wav"])
+            audio_inputs.append(f"[{next_input}:a:0]")
+            audio_weights.append("0.65")
+            next_input += 1
+        if chosen_bgm is not None:
+            effect_input.extend(["-stream_loop", "-1", "-i", str(chosen_bgm)])
+            fade_out_start = max(0.0, duration - 1.2)
+            fade_out_dur = min(1.2, duration)
+            filters += (f";[{next_input}:a:0]atrim=0:{duration:.9f},asetpts=PTS-STARTPTS,"
+                        f"afade=t=in:st=0:d={min(0.6, duration):.3f},"
+                        f"afade=t=out:st={fade_out_start:.9f}:d={fade_out_dur:.3f}[bgm]")
+            audio_inputs.append("[bgm]")
+            audio_weights.append(f"{max(0.01, min(1.0, bgm_volume)):.2f}")
+            next_input += 1
         audio_map = "2:a:0"
-        if has_effects:
-            effect_input = ["-i", "photo-sounds.wav"]
-            filters += (";[2:a:0][3:a:0]amix=inputs=2:weights='1 0.35':normalize=0,"
+        if len(audio_inputs) > 1:
+            inputs_str = "".join(audio_inputs)
+            weights_str = " ".join(audio_weights)
+            filters += (f";{inputs_str}amix=inputs={len(audio_inputs)}:duration=first:weights='{weights_str}':normalize=0,"
                         "alimiter=limit=0.95:level=0:latency=1[audio]")
             audio_map = "[audio]"
         last_error = None
-        duration = timeline.frames / FPS
         if progress:
             progress("Đang ghép nền, giọng đọc và phụ đề…", 90)
         for background in candidates:

@@ -6,7 +6,7 @@ import unicodedata
 from PIL import Image
 
 from .cards import photo_frame, read_image
-from .media import SOUND_EXTENSIONS, media_files, sound_pcm
+from .media import SOUND_EXTENSIONS, media_files, sound_pcm, trim_fade_pcm
 from .speech import FPS, SAMPLES_PER_FRAME
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +29,11 @@ def load_files(root: Path, folder_name: str, theme: str, extensions: set[str]) -
         folders.extend(path for path in parent.iterdir() if is_match(path))
     if root.is_dir():
         folders.extend(path / folder_name for path in root.iterdir() if is_match(path))
-    return sorted({file for folder in folders if folder.is_dir() for file in folder.rglob("*")
+    matched = sorted({file for folder in folders if folder.is_dir() for file in folder.rglob("*")
+                      if file.is_file() and file.suffix.lower() in extensions})
+    if matched or not parent.is_dir():
+        return matched
+    return sorted({file.resolve() for file in parent.rglob("*")
                    if file.is_file() and file.suffix.lower() in extensions})
 
 
@@ -52,27 +56,50 @@ def missing_meme(theme: str, *, custom_folders: bool = False) -> str:
 
 def prepare_meme(theme: str, root: Path, executable: str,
                  rng: random.Random, *, image_folder: Path | None = None,
-                 sound_folder: Path | None = None) -> tuple[Image.Image, bytes, int]:
+                 sound_folder: Path | None = None,
+                 image_file: Path | None = None,
+                 sound_file: Path | None = None) -> tuple[Image.Image, bytes, int]:
     images, sounds = meme_files(theme, root, image_folder=image_folder, sound_folder=sound_folder)
-    if not images or not sounds:
+    if (not image_file and not images) or (not sound_file and not sounds):
         raise ValueError(missing_meme(theme, custom_folders=bool(image_folder or sound_folder)))
     label = THEMES.get(theme, "tự chọn")
-    rng.shuffle(images)
-    for picture in images:
+
+    if image_file is not None:
         try:
-            frame = photo_frame(read_image(picture))
-            break
-        except (OSError, ValueError, Image.DecompressionBombError):
-            continue
+            frame = photo_frame(read_image(image_file))
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise ValueError(f"Không đọc được ảnh meme '{image_file.name}'.") from exc
     else:
-        raise ValueError(f"Không đọc được ảnh nào trong bộ meme {label}.")
-    rng.shuffle(sounds)
-    for sound in sounds:
+        rng.shuffle(images)
+        for picture in images:
+            try:
+                frame = photo_frame(read_image(picture))
+                break
+            except (OSError, ValueError, Image.DecompressionBombError):
+                continue
+        else:
+            raise ValueError(f"Không đọc được ảnh nào trong bộ meme {label}.")
+
+    if sound_file is not None:
         try:
-            pcm = sound_pcm(executable, sound)
-        except RuntimeError:
-            continue
-        if pcm:
-            frames = max(2 * FPS, (len(pcm) + 2 * SAMPLES_PER_FRAME - 1) // (2 * SAMPLES_PER_FRAME))
-            return frame, pcm, frames
-    raise ValueError(f"Không đọc được tệp âm thanh nào trong bộ meme {label}.")
+            pcm = sound_pcm(executable, sound_file)
+        except RuntimeError as exc:
+            raise ValueError(f"Không đọc được tệp âm thanh meme '{sound_file.name}'.") from exc
+        if not pcm:
+            raise ValueError(f"Tệp âm thanh meme '{sound_file.name}' không có dữ liệu.")
+    else:
+        rng.shuffle(sounds)
+        for sound in sounds:
+            try:
+                pcm = sound_pcm(executable, sound)
+            except RuntimeError:
+                continue
+            if pcm:
+                break
+        else:
+            raise ValueError(f"Không đọc được tệp âm thanh nào trong bộ meme {label}.")
+
+    max_frames = round(2.5 * FPS)
+    pcm = trim_fade_pcm(pcm, max_frames)
+    frames = max(round(1.5 * FPS), min(max_frames, (len(pcm) + 2 * SAMPLES_PER_FRAME - 1) // (2 * SAMPLES_PER_FRAME)))
+    return frame, pcm, frames

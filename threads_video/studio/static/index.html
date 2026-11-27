@@ -92,6 +92,16 @@
           </div>
           <label for="post-text">Bài viết chính</label>
           <textarea id="post-text" rows="4" maxlength="16000"></textarea>
+          <div id="comment-sound-tools" class="comment-sound-tools" hidden>
+            <label for="bulk-comment-sound">Âm thanh cho từng bình luận</label>
+            <div class="comment-sound-bulk">
+              <div class="select-wrap">
+                <select id="bulk-comment-sound" aria-label="Gán nhanh âm thanh cho tất cả bình luận"></select>
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron"></use></svg>
+              </div>
+              <button type="button" class="button button-light" id="apply-distinct-sounds">Chia ngẫu nhiên</button>
+            </div>
+          </div>
           <div id="comments"></div>
         </section>
 
@@ -137,16 +147,62 @@
         <section id="photo-sound" class="panel">
           <div class="section-heading">
             <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg></span>
-            <div><h2>Hiệu ứng khi ảnh xuất hiện</h2><p>Chọn ngẫu nhiên một âm thanh cho mỗi ảnh đính kèm.</p></div>
+            <div><h2>Hiệu ứng âm thanh</h2><p>Dùng kho có sẵn trong musics/ hoặc thư mục riêng cho từng bình luận và ảnh đính kèm.</p></div>
           </div>
-          <label for="photo-sounds-folder">Thư mục hiệu ứng âm thanh</label>
+          <label for="photo-sounds-folder">Thư mục hiệu ứng âm thanh bổ sung</label>
           <div class="url-row">
             <input type="text" class="folder-path" id="photo-sounds-folder" spellcheck="false" aria-describedby="photo-sounds-folder-status" placeholder="Dán đường dẫn thư mục">
             <button type="button" class="button button-light" id="choose-photo-sounds-folder">
               <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg>Chọn thư mục
             </button>
           </div>
-          <p class="hint" id="photo-sounds-folder-status" role="status">Để trống nếu muốn ảnh xuất hiện trong im lặng.</p>
+          <p class="hint" id="photo-sounds-folder-status" role="status">Để trống nếu chỉ dùng âm thanh có sẵn trong musics/.</p>
+          <div class="transition-sfx-row">
+            <label class="checkbox">
+              <input id="transition-sfx" type="checkbox" checked>
+              Chuyển cảnh Whoosh → Impact → Reverb giữa các thẻ
+            </label>
+            <button type="button" class="button button-light comment-sound-play" id="transition-sfx-play" title="Nghe thử hiệu ứng chuyển cảnh" aria-label="Nghe thử hiệu ứng chuyển cảnh">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#play"></use></svg>
+            </button>
+          </div>
+          <p class="hint">Vuốt Whoosh trước điểm cắt, đập Impact tại điểm chuyển cảnh và ngân Reverb sang thẻ tiếp theo.</p>
+        </section>
+
+        <section id="bgm-panel" class="panel">
+          <div class="section-heading">
+            <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#spark"></use></svg></span>
+            <div><h2>Nhạc nền (bgm/)</h2><p>Chạy xuyên suốt video ở mức nhẹ dưới giọng đọc.</p></div>
+          </div>
+          <label for="bgm-select">Chọn nhạc nền</label>
+          <div class="bgm-row">
+            <div class="select-wrap">
+              <select id="bgm-select"></select>
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron"></use></svg>
+            </div>
+            <button type="button" class="button button-light comment-sound-play" id="bgm-play" title="Nghe thử nhạc nền" aria-label="Nghe thử nhạc nền">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#play"></use></svg>
+            </button>
+            <input id="bgm-file" class="visually-hidden" tabindex="-1" type="file" accept=".mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.wma">
+            <button type="button" class="button button-light" id="bgm-upload-btn">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#upload"></use></svg>Thêm nhạc
+            </button>
+            <button type="button" class="button button-light" id="bgm-refresh" title="Tải lại danh sách tệp trong bgm/ và musics/">Làm mới</button>
+          </div>
+          <div class="bgm-volume-wrap">
+            <div class="range-label"><label for="bgm-volume">Âm lượng nhạc nền</label><output id="bgm-volume-value" for="bgm-volume">20%</output></div>
+            <input id="bgm-volume" type="range" min="5" max="60" step="5" value="20">
+          </div>
+          <div class="folder-field">
+            <label for="bgm-folder">Thư mục nhạc nền riêng (tùy chọn)</label>
+            <div class="url-row">
+              <input type="text" class="folder-path" id="bgm-folder" spellcheck="false" aria-describedby="bgm-folder-status" placeholder="Dán đường dẫn thư mục">
+              <button type="button" class="button button-light" id="choose-bgm-folder">
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg>Chọn thư mục
+              </button>
+            </div>
+            <p class="hint" id="bgm-folder-status" role="status">Bỏ tệp nhạc vào thư mục bgm/ hoặc bấm Thêm nhạc ở trên.</p>
+          </div>
         </section>
 
         <section id="voice" class="panel">
@@ -198,6 +254,26 @@
             <p class="hint meme-status" id="meme-status" role="status"></p>
           </div>
           <div id="meme-folder-fields" hidden>
+            <div class="folder-field">
+              <label for="meme-image-select">Ảnh meme</label>
+              <div class="select-wrap meme-picker-select">
+                <select id="meme-image-select"></select>
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron"></use></svg>
+              </div>
+              <div id="meme-image-grid" class="meme-gallery" role="listbox" aria-label="Chọn ảnh meme"></div>
+            </div>
+            <div class="folder-field">
+              <label for="meme-sound-select">Âm thanh meme</label>
+              <div class="meme-sound-row">
+                <div class="select-wrap">
+                  <select id="meme-sound-select"></select>
+                  <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron"></use></svg>
+                </div>
+                <button type="button" class="button button-light comment-sound-play" id="meme-sound-play" title="Nghe thử âm thanh meme" aria-label="Nghe thử âm thanh meme">
+                  <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#play"></use></svg>
+                </button>
+              </div>
+            </div>
             <div class="folder-field">
               <label for="meme-images-folder">Thư mục ảnh meme</label>
               <div class="url-row">

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import io
 import json
 from pathlib import Path
 import re
@@ -8,17 +9,19 @@ import sys
 import tempfile
 from threading import Lock, RLock, Timer
 from uuid import uuid4
+import wave
 import webbrowser
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from imageio_ffmpeg import get_ffmpeg_exe
 from werkzeug.exceptions import HTTPException
 
 from .files import write_atomic
 from .media import SOUND_EXTENSIONS, VIDEO_EXTENSIONS, media_files
 from .memes import IMAGE_EXTENSIONS, THEMES, meme_files, missing_meme
-from .render import render_video
+from .render import build_transition_events, load_transition_layers, render_video, scan_music_library
 from .scrape import collect, post_code
-from .speech import VOICE_FALLBACKS, VOICE_NAMES, EmptySpeechError
+from .speech import FPS, SAMPLE_RATE, VOICE_FALLBACKS, VOICE_NAMES, EmptySpeechError, mix_layered_audio
 
 ROOT = Path(__file__).resolve().parents[1]
 STUDIO = Path(__file__).with_name("studio")
@@ -39,6 +42,7 @@ MEDIA_FOLDERS = {
     "photo_sounds": ("Chọn thư mục hiệu ứng ảnh", SOUND_EXTENSIONS, "hiệu ứng âm thanh"),
     "meme_images": ("Chọn thư mục ảnh meme", IMAGE_EXTENSIONS, "ảnh meme"),
     "meme_sounds": ("Chọn thư mục âm thanh meme", SOUND_EXTENSIONS, "âm thanh meme"),
+    "bgm": ("Chọn thư mục nhạc nền", SOUND_EXTENSIONS, "nhạc nền"),
 }
 
 
@@ -190,6 +194,76 @@ def index():
     return send_from_directory(STUDIO / "static", "index.html")
 
 
+def library_sounds() -> list[dict]:
+    by_theme, _ = scan_music_library(ROOT)
+    items = []
+    for theme, files in by_theme.items():
+        group = THEMES.get(theme, theme or "Kho âm thanh (musics/)")
+        for path in files:
+            items.append({
+                "id": path.relative_to(ROOT).as_posix(),
+                "label": path.name,
+                "theme": theme,
+                "group": group,
+            })
+    return items
+
+
+def library_bgm() -> list[dict]:
+    bgm_dir = ROOT / "bgm"
+    if not bgm_dir.is_dir():
+        return []
+    return [
+        {"id": path.relative_to(ROOT).as_posix(), "label": path.name, "group": "Nhạc nền (bgm/)"}
+        for path in sorted(p.resolve() for p in bgm_dir.rglob("*")
+                           if p.is_file() and p.suffix.lower() in SOUND_EXTENSIONS)
+    ]
+
+
+def library_meme_images() -> list[dict]:
+    images_dir = ROOT / "images"
+    if not images_dir.is_dir():
+        return []
+    items = []
+    for child in sorted(images_dir.iterdir()):
+        if child.is_dir():
+            group = THEMES.get(child.name, child.name)
+            for path in sorted(p.resolve() for p in child.rglob("*")
+                               if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS):
+                items.append({
+                    "id": path.relative_to(ROOT).as_posix(),
+                    "label": path.name,
+                    "theme": child.name,
+                    "group": group,
+                })
+        elif child.is_file() and child.suffix.lower() in IMAGE_EXTENSIONS:
+            resolved = child.resolve()
+            items.append({
+                "id": resolved.relative_to(ROOT).as_posix(),
+                "label": resolved.name,
+                "theme": "",
+                "group": "images/",
+            })
+    return items
+
+
+def resolve_local_media_file(value: str, relative_root_names: str | tuple[str, ...], extensions: set[str],
+                             label: str, *, missing_code: int = 400) -> Path:
+    if not value or len(value) > 1024:
+        abort(400, f"Đường dẫn {label} không hợp lệ.")
+    roots = (relative_root_names,) if isinstance(relative_root_names, str) else relative_root_names
+    candidate = Path(value)
+    if not candidate.is_absolute():
+        target = (ROOT / candidate).resolve()
+        if not any(target.is_relative_to((ROOT / name).resolve()) for name in roots):
+            abort(403, "Không được phép truy cập tệp này.")
+    else:
+        target = candidate.resolve()
+    if not target.is_file() or target.suffix.lower() not in extensions:
+        abort(missing_code, f"Không tìm thấy tệp {label}.")
+    return target
+
+
 @app.get("/api/options")
 def options():
     memes = {}
@@ -197,7 +271,52 @@ def options():
         images, sounds = meme_files(theme, ROOT)
         memes[theme] = {"images": len(images), "sounds": len(sounds)}
     return jsonify(library_count=library_count(), has_session=SESSION.is_file(), max_upload_mb=UPLOAD_MB,
-                   memes=memes)
+                   memes=memes, sounds=library_sounds(), meme_images=library_meme_images(),
+                   bgm=library_bgm())
+
+
+@app.get("/api/sound-preview")
+def sound_preview():
+    target = resolve_local_media_file(request.args.get("id", "").strip(), ("musics", "bgm"), SOUND_EXTENSIONS,
+                                      "âm thanh", missing_code=404)
+    return send_file(target)
+
+
+@app.post("/api/bgm-upload")
+def bgm_upload():
+    file = request.files.get("file")
+    name = Path(file.filename).name if file and file.filename else ""
+    suffix = Path(name).suffix.lower()
+    if not name or suffix not in SOUND_EXTENSIONS:
+        abort(400, "Hãy chọn tệp âm thanh hợp lệ (.mp3, .wav, .m4a, .aac, .ogg, .flac…).")
+    bgm_dir = ROOT / "bgm"
+    bgm_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip() or f"bgm{suffix}"
+    target = bgm_dir / safe_name
+    file.save(target)
+    return jsonify(selected=target.relative_to(ROOT).as_posix(), files=library_bgm())
+
+
+@app.get("/api/image-preview")
+def image_preview():
+    target = resolve_local_media_file(request.args.get("id", "").strip(), "images", IMAGE_EXTENSIONS,
+                                      "ảnh meme", missing_code=404)
+    return send_file(target)
+
+
+@app.get("/api/transition-preview")
+def transition_preview():
+    layers = load_transition_layers(get_ffmpeg_exe())
+    if not layers:
+        abort(404, "Chưa có tệp âm thanh chuyển cảnh.")
+    cut = round(0.33 * FPS)
+    mixed = mix_layered_audio(build_transition_events([cut], layers), round(1.30 * FPS))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+        wav.writeframesraw(mixed)
+    buf.seek(0)
+    return send_file(buf, mimetype="audio/wav")
 
 
 @app.post("/api/media-folder")
@@ -215,7 +334,12 @@ def media_folder():
         if not value:
             return jsonify(cancelled=True)
     directory, count = media_directory(value, kind, require_files=False)
-    return jsonify(path=str(directory), count=count)
+    payload: dict = {"path": str(directory), "count": count}
+    if kind in {"photo_sounds", "meme_sounds", "meme_images", "bgm"}:
+        extensions = MEDIA_FOLDERS[kind][1]
+        payload["files"] = [{"id": str(path), "label": path.name, "group": "Thư mục tự chọn"}
+                            for path in media_files(directory, extensions)]
+    return jsonify(payload)
 
 
 def collect_project(project: Project, url: str, top: int, scrolls: int, demo: bool, use_session: bool) -> None:
@@ -292,8 +416,16 @@ def edited_source(project: Project) -> dict:
         index = bounded_int(comment.get("index"), 0, len(original["comments"]) - 1, "Vị trí bình luận")
         if index in seen or len(comment["text"]) > 16000:
             abort(400, "Bình luận bị trùng hoặc vượt quá 16.000 ký tự.")
+        sound = comment.get("sound")
+        if sound is not None and (not isinstance(sound, str) or len(sound) > 1024):
+            abort(400, "Hiệu ứng âm thanh của bình luận không hợp lệ.")
         seen.add(index)
-        selected.append({**original["comments"][index], "text": comment["text"].strip()})
+        entry = {**original["comments"][index], "text": comment["text"].strip()}
+        if isinstance(sound, str) and sound.strip():
+            entry["sound"] = sound.strip()
+        else:
+            entry.pop("sound", None)
+        selected.append(entry)
     original["comments"] = selected
     return original
 
@@ -301,7 +433,9 @@ def edited_source(project: Project) -> dict:
 def render_project(project: Project, background: Path, voice: str, rate: str,
                    upload: tempfile.TemporaryDirectory | None, fallback_voice: str | None,
                    meme_theme: str, photo_sounds: Path | None, meme_images: Path | None,
-                   meme_sounds: Path | None, silent_on_error: bool) -> None:
+                   meme_sounds: Path | None, meme_image: Path | None, meme_sound: Path | None,
+                   bgm_file: Path | None, bgm_folder: Path | None, bgm_random: bool,
+                   bgm_volume: float, transition_sfx: bool, silent_on_error: bool) -> None:
     def progress(message: str, percent: int):
         state(project, "rendering", message, percent)
 
@@ -311,7 +445,9 @@ def render_project(project: Project, background: Path, voice: str, rate: str,
                               None, None, None, progress=progress, fallback_voice=fallback_voice,
                               speech_cache=folder / "speech-cache", meme_theme=meme_theme, meme_root=ROOT,
                               photo_sounds=photo_sounds, meme_images=meme_images, meme_sounds=meme_sounds,
-                              silent_on_error=silent_on_error)
+                              meme_image=meme_image, meme_sound=meme_sound, bgm_file=bgm_file,
+                              bgm_folder=bgm_folder, bgm_random=bgm_random, bgm_volume=bgm_volume,
+                              transition_sfx=transition_sfx, silent_on_error=silent_on_error)
         fallback_used = VOICE_NAMES.get(fallback_voice) if report.fallback_count else None
         try:
             info = json.dumps({"fallback_used": fallback_used, "fallback_count": report.fallback_count,
@@ -351,23 +487,44 @@ def start_render(project_id: str):
         fallback_voice = VOICE_FALLBACKS[voice]
     meme_theme = request.form.get("meme_theme", "")
     meme_images = meme_sounds = None
+    meme_image = meme_sound = None
     if meme_theme:
         if meme_theme not in THEMES and meme_theme != "custom":
             abort(400, "Hãy chọn chủ đề meme hoặc thư mục tự chọn.")
         image_value = request.form.get("meme_images_folder", "").strip()
         sound_value = request.form.get("meme_sounds_folder", "").strip()
+        picked_image = request.form.get("meme_image", "").strip()
+        picked_sound = request.form.get("meme_sound", "").strip()
         if image_value:
             meme_images, _ = media_directory(image_value, "meme_images", require_files=True)
         if sound_value:
             meme_sounds, _ = media_directory(sound_value, "meme_sounds", require_files=True)
+        if picked_image:
+            meme_image = resolve_local_media_file(picked_image, "images", IMAGE_EXTENSIONS, "ảnh meme")
+        if picked_sound:
+            meme_sound = resolve_local_media_file(picked_sound, "musics", SOUND_EXTENSIONS, "âm thanh meme")
         images, sounds = meme_files(meme_theme, ROOT, image_folder=meme_images, sound_folder=meme_sounds)
-        if not images or not sounds:
+        if (not meme_image and not images) or (not meme_sound and not sounds):
             abort(400, missing_meme(meme_theme, custom_folders=bool(meme_images or meme_sounds)))
     silent_on_error = request.form.get("silent_on_error") == "1"
+    transition_sfx = request.form.get("transition_sfx") == "1"
     rate = bounded_int(request.form.get("rate"), -25, 25, "Tốc độ đọc")
     edits = edited_source(project)
     sound_path = request.form.get("photo_sounds_folder", "").strip()
     photo_sounds = media_directory(sound_path, "photo_sounds", require_files=True)[0] if sound_path else None
+    bgm_choice = request.form.get("bgm", "").strip()
+    bgm_folder_val = request.form.get("bgm_folder", "").strip()
+    bgm_volume = bounded_int(request.form.get("bgm_volume", "20"), 5, 60, "Âm lượng nhạc nền") / 100
+    bgm_folder = media_directory(bgm_folder_val, "bgm", require_files=True)[0] if bgm_folder_val else None
+    bgm_file = None
+    bgm_random = False
+    if bgm_choice == "__random__":
+        bgm_random = True
+        bgm_dir = bgm_folder if bgm_folder is not None else (ROOT / "bgm")
+        if not media_files(bgm_dir, SOUND_EXTENSIONS):
+            abort(400, "Thư mục nhạc nền (bgm/) chưa có tệp âm thanh nào. Hãy thêm tệp MP3/WAV trước.")
+    elif bgm_choice:
+        bgm_file = resolve_local_media_file(bgm_choice, ("bgm", "musics"), SOUND_EXTENSIONS, "nhạc nền")
     upload = None
     if source == "sample":
         background = STUDIO / "backgrounds"
@@ -399,7 +556,9 @@ def start_render(project_id: str):
             write_atomic(project.directory / "edition.json", json.dumps(edits, ensure_ascii=False, indent=2).encode("utf-8"))
             state(project, "rendering", "Đang chuẩn bị dựng video…", 3)
             executor.submit(render_project, project, background, voice, f"{rate:+d}%", upload,
-                            fallback_voice, meme_theme, photo_sounds, meme_images, meme_sounds, silent_on_error)
+                            fallback_voice, meme_theme, photo_sounds, meme_images, meme_sounds,
+                            meme_image, meme_sound, bgm_file, bgm_folder, bgm_random, bgm_volume,
+                            transition_sfx, silent_on_error)
     except Exception:
         if upload:
             upload.cleanup()

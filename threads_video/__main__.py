@@ -34,6 +34,10 @@ def render_arguments(parser):
                         help="chèn meme theo chủ đề sau bài viết chính")
     parser.add_argument("--meme-images", type=Path, help="thư mục ảnh meme tự chọn")
     parser.add_argument("--meme-sounds", type=Path, help="thư mục âm thanh meme tự chọn")
+    parser.add_argument("--bgm", type=Path, help="tệp hoặc thư mục nhạc nền cho video")
+    parser.add_argument("--bgm-volume", type=float, default=0.20, help="âm lượng nhạc nền (0.05 - 1.0, mặc định: 0.20)")
+    parser.add_argument("--transition-sfx", action="store_true",
+                        help="chèn hiệu ứng chuyển cảnh Whoosh + Impact + Reverb giữa các thẻ")
 
 
 def main() -> int:
@@ -74,9 +78,13 @@ def main() -> int:
         if args.command in {"render", "run"}:
             from .render import render_video
 
+            bgm_file = args.bgm if args.bgm and args.bgm.is_file() else None
+            bgm_folder = args.bgm if args.bgm and args.bgm.is_dir() else None
             render_video(args.json, args.backgrounds, args.output, args.voice, args.rate,
                          args.seed, args.font, args.font_bold, meme_theme=args.meme or "",
-                         photo_sounds=args.photo_sounds, meme_images=args.meme_images, meme_sounds=args.meme_sounds)
+                         photo_sounds=args.photo_sounds, meme_images=args.meme_images, meme_sounds=args.meme_sounds,
+                         bgm_file=bgm_file, bgm_folder=bgm_folder, bgm_volume=args.bgm_volume,
+                         transition_sfx=args.transition_sfx)
             print(f"Đã xuất: {args.output} và {args.output.with_suffix('.srt')}")
     except KeyboardInterrupt:
         parser.exit(130, "\nĐã dừng.\n")

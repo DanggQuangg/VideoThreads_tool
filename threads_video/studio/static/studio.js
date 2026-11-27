@@ -13,7 +13,18 @@ const rate = get("speech-rate");
 const voice = get("voice-select");
 const voiceFallback = get("voice-fallback");
 const silentOnError = get("silent-on-error");
+const transitionSfx = get("transition-sfx");
+const bgmSelect = get("bgm-select");
+const bgmPlay = get("bgm-play");
+const bgmFile = get("bgm-file");
+const bgmUploadBtn = get("bgm-upload-btn");
+const bgmVolume = get("bgm-volume");
+const bgmFolder = get("bgm-folder");
 const memeTheme = get("meme-theme");
+const memeImageSelect = get("meme-image-select");
+const memeImageGrid = get("meme-image-grid");
+const memeSoundSelect = get("meme-sound-select");
+const memeSoundPlay = get("meme-sound-play");
 const backgroundPreview = get("background-preview");
 const video = get("final-video");
 const projectKey = "threadcut-project";
@@ -28,6 +39,16 @@ let backgroundFile = null;
 let backgroundURL = "";
 let uploadLimit = 512;
 let memeCounts = {};
+let librarySounds = [];
+let libraryMemeImages = [];
+let libraryBgm = [];
+let customSounds = [];
+let customMemeImages = [];
+let customMemeSounds = [];
+let customBgm = [];
+let previewAudio = null;
+let previewButton = null;
+let folderTimers = {};
 let working = false;
 let workingKind = "";
 let dirty = false;
@@ -86,6 +107,7 @@ function busy(value, kind) {
   get("editor").inert = value;
   get("background").inert = value;
   get("photo-sound").inert = value;
+  get("bgm-panel").inert = value;
   get("voice").inert = value;
   get("meme").inert = value;
   get("fetch-post").textContent = value && kind === "collect" ? "Đang lấy…" : "Lấy bài";
@@ -160,7 +182,7 @@ function updateMemeStatus() {
   if (!theme) {
     get("meme-status").textContent = "";
   } else if (theme === "custom") {
-    get("meme-status").textContent = "Chọn cả thư mục ảnh và thư mục âm thanh.";
+    get("meme-status").textContent = "Chọn cả thư mục ảnh và thư mục âm thanh, hoặc chọn trực tiếp bên dưới.";
   } else if (memeImagesFolder.value.trim() || memeSoundsFolder.value.trim()) {
     get("meme-status").textContent = "Ô để trống sẽ dùng thư mục của chủ đề.";
   } else {
@@ -168,6 +190,116 @@ function updateMemeStatus() {
       ? counts.images + " ảnh · " + counts.sounds + " tệp âm thanh"
       : "Chọn thư mục riêng hoặc thêm tệp vào images/" + theme + "/ và musics/" + theme + "/.";
   }
+  if (theme) renderMemePickers();
+}
+
+function activeMemePool(kind) {
+  const theme = memeTheme.value;
+  if (kind === "image") {
+    if (memeImagesFolder.value.trim()) return customMemeImages;
+    if (theme === "custom") return libraryMemeImages;
+    const matched = libraryMemeImages.filter((item) => item.theme === theme);
+    return matched.length ? matched : libraryMemeImages;
+  }
+  if (memeSoundsFolder.value.trim()) return customMemeSounds;
+  if (theme === "custom") return librarySounds;
+  const matched = librarySounds.filter((item) => item.theme === theme);
+  return matched.length ? matched : librarySounds;
+}
+
+function syncMemeSoundPlay() {
+  memeSoundPlay.disabled = !memeSoundSelect.value;
+}
+
+function renderMemeGallery(pool, selected) {
+  const tiles = [];
+  const randomTile = document.createElement("button");
+  randomTile.type = "button";
+  randomTile.className = "meme-tile" + (!selected ? " is-selected" : "");
+  randomTile.setAttribute("role", "option");
+  randomTile.setAttribute("aria-selected", String(!selected));
+  const randomBox = document.createElement("span");
+  randomBox.className = "meme-tile-random";
+  const spark = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  spark.setAttribute("class", "icon");
+  spark.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", "/static/icons.svg#spark");
+  spark.append(use);
+  randomBox.append(spark);
+  const randomLabel = document.createElement("small");
+  randomLabel.textContent = "Ngẫu nhiên";
+  randomTile.append(randomBox, randomLabel);
+  randomTile.addEventListener("click", () => {
+    memeImageSelect.value = "";
+    renderMemeGallery(pool, "");
+    markDirty();
+  });
+  tiles.push(randomTile);
+
+  for (const item of pool) {
+    const tile = document.createElement("button");
+    tile.type = "button";
+    tile.className = "meme-tile" + (selected === item.id ? " is-selected" : "");
+    tile.title = item.label;
+    tile.setAttribute("role", "option");
+    tile.setAttribute("aria-selected", String(selected === item.id));
+    const img = document.createElement("img");
+    img.src = "/api/image-preview?id=" + encodeURIComponent(item.id);
+    img.alt = item.label;
+    img.loading = "lazy";
+    const name = document.createElement("small");
+    name.textContent = item.label;
+    tile.append(img, name);
+    tile.addEventListener("click", () => {
+      memeImageSelect.value = item.id;
+      renderMemeGallery(pool, item.id);
+      markDirty();
+    });
+    tiles.push(tile);
+  }
+  memeImageGrid.replaceChildren(...tiles);
+}
+
+function renderMemePickers(preferredImage, preferredSound) {
+  const prevImg = preferredImage !== undefined ? preferredImage : memeImageSelect.value;
+  const prevSnd = preferredSound !== undefined ? preferredSound : memeSoundSelect.value;
+  const imgPool = activeMemePool("image");
+  const sndPool = activeMemePool("sound");
+
+  memeImageSelect.replaceChildren(new Option("Ngẫu nhiên trong chủ đề / thư mục", ""));
+  for (const item of imgPool) memeImageSelect.add(new Option(item.label, item.id));
+  if (!memeImagesFolder.value.trim() && memeTheme.value !== "custom") {
+    const others = libraryMemeImages.filter((item) => item.theme !== memeTheme.value);
+    if (others.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = "Chủ đề khác";
+      for (const item of others) grp.append(new Option(item.group + " · " + item.label, item.id));
+      memeImageSelect.add(grp);
+    }
+  }
+  if (prevImg && !Array.from(memeImageSelect.options).some((opt) => opt.value === prevImg)) {
+    memeImageSelect.add(new Option((prevImg.split(/[\\/]/).pop() || prevImg) + " (đã lưu)", prevImg));
+  }
+  memeImageSelect.value = prevImg || "";
+  renderMemeGallery(imgPool, memeImageSelect.value);
+
+  memeSoundSelect.replaceChildren(new Option("Ngẫu nhiên trong chủ đề / thư mục", ""));
+  for (const item of sndPool) memeSoundSelect.add(new Option(item.label, item.id));
+  if (!memeSoundsFolder.value.trim() && memeTheme.value !== "custom") {
+    const others = librarySounds.filter((item) => item.theme !== memeTheme.value);
+    if (others.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = "Chủ đề khác";
+      for (const item of others) grp.append(new Option(item.group + " · " + item.label, item.id));
+      memeSoundSelect.add(grp);
+    }
+  }
+  if (prevSnd && !Array.from(memeSoundSelect.options).some((opt) => opt.value === prevSnd)) {
+    memeSoundSelect.add(new Option((prevSnd.split(/[\\/]/).pop() || prevSnd) + " (đã lưu)", prevSnd));
+  }
+  memeSoundSelect.value = prevSnd || "";
+  syncMemeSoundPlay();
 }
 
 function chosenBackground() {
@@ -213,13 +345,45 @@ function updateSummary() {
     " bình luận sẽ xuất hiện trong video.";
 }
 
+function activeBgmPool() {
+  return bgmFolder.value.trim() ? customBgm : libraryBgm;
+}
+
+function formatBgmVolume() {
+  get("bgm-volume-value").value = bgmVolume.value + "%";
+}
+
+function syncBgmPlay() {
+  const pool = activeBgmPool();
+  bgmPlay.disabled = !bgmSelect.value || (bgmSelect.value === "__random__" && !pool.length);
+}
+
+function renderBgmSelect(preferred) {
+  const prev = preferred !== undefined ? preferred : bgmSelect.value;
+  const pool = activeBgmPool();
+  bgmSelect.replaceChildren(new Option("Không có nhạc nền", ""));
+  if (pool.length) {
+    bgmSelect.add(new Option("Ngẫu nhiên (" + pool.length + " bài)", "__random__"));
+    for (const item of pool) bgmSelect.add(new Option(item.label, item.id));
+  }
+  if (prev && !Array.from(bgmSelect.options).some((opt) => opt.value === prev)) {
+    bgmSelect.add(new Option((prev.split(/[\\/]/).pop() || prev) + " (đã lưu)", prev));
+  }
+  bgmSelect.value = prev || "";
+  syncBgmPlay();
+  updateFolderHint(bgmFolder);
+}
+
 function saveDraft() {
   if (!project || !source) return;
   storage(draftKey(project.id), JSON.stringify({text: postText.value, comments, dirty,
     voice: voice.value, voiceFallback: voiceFallback.checked, silentOnError: silentOnError.checked, rate: rate.value,
     background: chosenBackground(), backgroundFolder: backgroundFolder.value,
-    photoSoundsFolder: photoSoundsFolder.value, meme: memeTheme.value,
-    memeImages: memeImagesFolder.value, memeSounds: memeSoundsFolder.value}));
+    photoSoundsFolder: photoSoundsFolder.value, transitionSfx: transitionSfx.checked,
+    bgm: bgmSelect.value, bgmFolder: bgmFolder.value, bgmVolume: bgmVolume.value,
+    meme: memeTheme.value,
+    memeImages: memeImagesFolder.value, memeSounds: memeSoundsFolder.value,
+    memeImage: memeImageSelect.value, memeSound: memeSoundSelect.value}));
 }
 
 function markDirty() {
@@ -231,12 +395,185 @@ function markDirty() {
   }
 }
 
+function allAvailableSounds() {
+  return [...customSounds, ...librarySounds];
+}
+
+function soundGroups() {
+  const groups = new Map();
+  for (const item of allAvailableSounds()) {
+    const key = item.group || "Khác";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  return groups;
+}
+
+function stopSoundPreview() {
+  if (previewAudio) {
+    previewAudio.pause();
+    previewAudio.currentTime = 0;
+    previewAudio = null;
+  }
+  if (previewButton) {
+    previewButton.classList.remove("is-playing");
+    previewButton.setAttribute("aria-label", "Nghe thử âm thanh");
+    previewButton = null;
+  }
+}
+
+function resolvePreviewId(value) {
+  if (!value) return "";
+  if (value === "__random__") {
+    const pool = allAvailableSounds();
+    return pool.length ? pool[Math.floor(Math.random() * pool.length)].id : "";
+  }
+  if (value.startsWith("__random__:")) {
+    const group = value.slice("__random__:".length);
+    const pool = group === "custom" ? customSounds : librarySounds.filter((item) => item.theme === group);
+    return pool.length ? pool[Math.floor(Math.random() * pool.length)].id : "";
+  }
+  return value;
+}
+
+function toggleAudioURL(url, button) {
+  const wasSame = previewButton === button && previewAudio && !previewAudio.paused;
+  stopSoundPreview();
+  if (wasSame || !url) return;
+  const audio = new Audio(url);
+  previewAudio = audio;
+  previewButton = button;
+  button.classList.add("is-playing");
+  button.setAttribute("aria-label", "Dừng nghe thử");
+  audio.addEventListener("ended", stopSoundPreview);
+  audio.addEventListener("error", stopSoundPreview);
+  audio.play().catch(stopSoundPreview);
+}
+
+function toggleSoundPreview(value, button) {
+  const id = resolvePreviewId(value);
+  toggleAudioURL(id ? "/api/sound-preview?id=" + encodeURIComponent(id) : "", button);
+}
+
+function populateSoundSelect(select, currentValue) {
+  const prev = currentValue ?? select.value ?? "";
+  select.replaceChildren();
+  const none = new Option("Im lặng (không âm thanh)", "");
+  select.add(none);
+
+  const available = allAvailableSounds();
+  if (available.length) {
+    const randomGroup = document.createElement("optgroup");
+    randomGroup.label = "Chọn ngẫu nhiên (không lặp)";
+    randomGroup.append(new Option("Ngẫu nhiên · Tất cả âm thanh", "__random__"));
+    if (customSounds.length) {
+      randomGroup.append(new Option("Ngẫu nhiên · Thư mục riêng", "__random__:custom"));
+    }
+    const themes = new Map();
+    for (const item of librarySounds) {
+      if (item.theme && !themes.has(item.theme)) themes.set(item.theme, item.group);
+    }
+    for (const [theme, label] of themes) {
+      randomGroup.append(new Option("Ngẫu nhiên · " + label, "__random__:" + theme));
+    }
+    select.add(randomGroup);
+
+    for (const [groupLabel, items] of soundGroups()) {
+      const group = document.createElement("optgroup");
+      group.label = groupLabel;
+      for (const item of items) {
+        group.append(new Option(item.label, item.id));
+      }
+      select.add(group);
+    }
+  }
+
+  if (prev && !Array.from(select.options).some((opt) => opt.value === prev)) {
+    const name = prev.split(/[\\/]/).pop() || prev;
+    select.add(new Option(name + " (đã lưu)", prev));
+  }
+  select.value = prev;
+}
+
+function updateBulkSoundOptions() {
+  const bulk = get("bulk-comment-sound");
+  if (!bulk) return;
+  bulk.replaceChildren();
+  bulk.add(new Option("Áp dụng nhanh cho tất cả bình luận…", ""));
+  if (allAvailableSounds().length) {
+    bulk.add(new Option("Chia ngẫu nhiên · Tất cả âm thanh", "__distinct__"));
+    if (customSounds.length) bulk.add(new Option("Chia ngẫu nhiên · Thư mục riêng", "__distinct__:custom"));
+    const themes = new Map();
+    for (const item of librarySounds) {
+      if (item.theme && !themes.has(item.theme)) themes.set(item.theme, item.group);
+    }
+    for (const [theme, label] of themes) {
+      bulk.add(new Option("Chia ngẫu nhiên · " + label, "__distinct__:" + theme));
+    }
+    bulk.add(new Option("Chế độ ngẫu nhiên (tự đổi mỗi lần dựng)", "__random__"));
+  }
+  bulk.add(new Option("Tắt âm thanh tất cả bình luận", "__mute__"));
+  get("apply-distinct-sounds").disabled = !allAvailableSounds().length;
+}
+
+function assignDistinctSounds(mode) {
+  if (!comments.length) return;
+  let pool = [];
+  if (mode === "__mute__") {
+    for (const item of comments) item.sound = "";
+    renderComments();
+    markDirty();
+    return;
+  }
+  if (mode === "__random__") {
+    for (const item of comments) item.sound = "__random__";
+    renderComments();
+    markDirty();
+    return;
+  }
+  if (mode === "__distinct__:custom") {
+    pool = [...customSounds];
+  } else if (mode.startsWith("__distinct__:")) {
+    const theme = mode.slice("__distinct__:".length);
+    pool = librarySounds.filter((item) => item.theme === theme);
+  } else {
+    pool = customSounds.length ? [...customSounds] : [...librarySounds];
+  }
+  if (!pool.length) pool = allAvailableSounds();
+  if (!pool.length) return;
+
+  let bag = [];
+  let lastId = "";
+  for (const item of comments) {
+    if (!item.selected) continue;
+    if (!bag.length) {
+      bag = pool.map((s) => s.id);
+      for (let i = bag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [bag[i], bag[j]] = [bag[j], bag[i]];
+      }
+      if (bag.length > 1 && bag[bag.length - 1] === lastId) {
+        [bag[0], bag[bag.length - 1]] = [bag[bag.length - 1], bag[0]];
+      }
+    }
+    const picked = bag.pop();
+    item.sound = picked;
+    lastId = picked;
+  }
+  renderComments();
+  markDirty();
+}
+
 function renderComments() {
+  stopSoundPreview();
+  const tools = get("comment-sound-tools");
+  if (tools) tools.hidden = !comments.length;
+  updateBulkSoundOptions();
   const nodes = comments.map((item, index) => {
     const entry = source.comments[index];
     const author = authorName(entry);
     const box = document.createElement("article");
-    box.className = "comment";
+    box.className = "comment" + (item.selected ? "" : " is-disabled");
     const header = document.createElement("div");
     header.className = "comment-head";
     const label = document.createElement("label");
@@ -257,9 +594,49 @@ function renderComments() {
     field.value = item.text;
     field.disabled = !item.selected;
     field.setAttribute("aria-label", "Bình luận của " + author);
+
+    const soundRow = document.createElement("div");
+    soundRow.className = "comment-sound-row";
+    const soundLabel = document.createElement("span");
+    soundLabel.className = "comment-sound-label";
+    soundLabel.textContent = "Âm thanh";
+    const selectWrap = document.createElement("div");
+    selectWrap.className = "select-wrap comment-sound-select";
+    const soundSelect = document.createElement("select");
+    soundSelect.setAttribute("aria-label", "Hiệu ứng âm thanh cho bình luận của " + author);
+    populateSoundSelect(soundSelect, item.sound || "");
+    soundSelect.disabled = !item.selected;
+    const chevron = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    chevron.setAttribute("class", "icon");
+    chevron.setAttribute("aria-hidden", "true");
+    const chevronUse = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    chevronUse.setAttribute("href", "/static/icons.svg#chevron");
+    chevron.append(chevronUse);
+    selectWrap.append(soundSelect, chevron);
+
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "button button-light comment-sound-play";
+    playBtn.title = "Nghe thử âm thanh";
+    playBtn.setAttribute("aria-label", "Nghe thử âm thanh");
+    const playIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    playIcon.setAttribute("class", "icon");
+    playIcon.setAttribute("aria-hidden", "true");
+    const playUse = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    playUse.setAttribute("href", "/static/icons.svg#play");
+    playIcon.append(playUse);
+    playBtn.append(playIcon);
+    const syncPlayDisabled = () => {
+      playBtn.disabled = !item.selected || !soundSelect.value || !resolvePreviewId(soundSelect.value);
+    };
+    syncPlayDisabled();
+
     check.addEventListener("change", () => {
       item.selected = check.checked;
+      box.classList.toggle("is-disabled", !item.selected);
       field.disabled = !item.selected;
+      soundSelect.disabled = !item.selected;
+      syncPlayDisabled();
       updateSummary();
       markDirty();
     });
@@ -267,7 +644,15 @@ function renderComments() {
       item.text = field.value;
       markDirty();
     });
-    box.append(header, field);
+    soundSelect.addEventListener("change", () => {
+      item.sound = soundSelect.value;
+      syncPlayDisabled();
+      markDirty();
+    });
+    playBtn.addEventListener("click", () => toggleSoundPreview(soundSelect.value, playBtn));
+
+    soundRow.append(soundLabel, selectWrap, playBtn);
+    box.append(header, field, soundRow);
     return box;
   });
   get("comments").replaceChildren(...nodes);
@@ -294,16 +679,29 @@ function applyProject(data, preferDraft) {
   postText.value = typeof draft.text === "string" ? draft.text : source.post.text || "";
   comments = source.comments.map((entry, index) => {
     const saved = draft.comments?.[index];
-    return {text: typeof saved?.text === "string" ? saved.text : entry.text || "", selected: saved?.selected !== false};
+    return {
+      text: typeof saved?.text === "string" ? saved.text : entry.text || "",
+      selected: saved?.selected !== false,
+      sound: typeof saved?.sound === "string" ? saved.sound : (typeof entry.sound === "string" ? entry.sound : ""),
+    };
   });
   if (Array.from(voice.options).some((option) => option.value === draft.voice)) voice.value = draft.voice;
   if (typeof draft.voiceFallback === "boolean") voiceFallback.checked = draft.voiceFallback;
   if (typeof draft.silentOnError === "boolean") silentOnError.checked = draft.silentOnError;
+  if (typeof draft.transitionSfx === "boolean") transitionSfx.checked = draft.transitionSfx;
   if (typeof draft.memeImages === "string") memeImagesFolder.value = draft.memeImages;
   if (typeof draft.memeSounds === "string") memeSoundsFolder.value = draft.memeSounds;
+  if (memeImagesFolder.value.trim()) loadCustomMediaFolder("meme_images", memeImagesFolder.value.trim(), {clearOnInvalid: true});
+  else customMemeImages = [];
+  if (memeSoundsFolder.value.trim()) loadCustomMediaFolder("meme_sounds", memeSoundsFolder.value.trim(), {clearOnInvalid: true});
+  else customMemeSounds = [];
   if (Array.from(memeTheme.options).some((option) => option.value === draft.meme)) {
     memeTheme.value = draft.meme;
     updateMemeStatus();
+  }
+  if (memeTheme.value) {
+    renderMemePickers(typeof draft.memeImage === "string" ? draft.memeImage : "",
+                      typeof draft.memeSound === "string" ? draft.memeSound : "");
   }
   if (typeof draft.rate === "string" && /^-?\d+$/.test(draft.rate)) {
     rate.value = draft.rate;
@@ -311,6 +709,16 @@ function applyProject(data, preferDraft) {
   }
   if (typeof draft.backgroundFolder === "string") backgroundFolder.value = draft.backgroundFolder;
   if (typeof draft.photoSoundsFolder === "string") photoSoundsFolder.value = draft.photoSoundsFolder;
+  if (photoSoundsFolder.value.trim()) loadCustomMediaFolder("photo_sounds", photoSoundsFolder.value.trim(), {clearOnInvalid: true});
+  else customSounds = [];
+  if (typeof draft.bgmFolder === "string") bgmFolder.value = draft.bgmFolder;
+  if (typeof draft.bgmVolume === "string" && /^\d+$/.test(draft.bgmVolume)) {
+    bgmVolume.value = draft.bgmVolume;
+    formatBgmVolume();
+  }
+  if (bgmFolder.value.trim()) loadCustomMediaFolder("bgm", bgmFolder.value.trim(), {clearOnInvalid: true});
+  else customBgm = [];
+  renderBgmSelect(typeof draft.bgm === "string" ? draft.bgm : "");
   if (["sample", "library", "upload", "folder"].includes(draft.background)) {
     const choice = document.querySelector('input[name="background"][value="' + draft.background + '"]');
     if (!choice.disabled) choice.checked = true;
@@ -428,11 +836,88 @@ function updateFolderHint(field) {
       : field.value.trim() ? "Đang dùng thư mục này. Studio sẽ chọn và cắt đoạn khi dựng."
       : "Chọn thư mục hoặc dán đường dẫn.";
   } else if (field === photoSoundsFolder) {
-    status.textContent = field.value.trim() ? "Studio sẽ dùng hiệu ứng từ thư mục này khi ảnh xuất hiện."
-      : "Để trống nếu muốn ảnh xuất hiện trong im lặng.";
+    const libCount = librarySounds.length;
+    if (field.value.trim()) {
+      status.textContent = customSounds.length
+        ? numbers.format(customSounds.length) + " tệp trong thư mục riêng · " + numbers.format(libCount) + " tệp trong musics/."
+        : "Đang kiểm tra thư mục âm thanh…";
+    } else {
+      status.textContent = libCount
+        ? "Đang sẵn có " + numbers.format(libCount) + " hiệu ứng trong musics/. Để trống nếu không thêm thư mục riêng."
+        : "Để trống nếu muốn ảnh xuất hiện trong im lặng.";
+    }
+  } else if (field === bgmFolder) {
+    if (field.value.trim()) {
+      status.textContent = customBgm.length
+        ? numbers.format(customBgm.length) + " bài nhạc nền trong thư mục đã chọn."
+        : "Đang kiểm tra thư mục nhạc nền…";
+    } else {
+      status.textContent = libraryBgm.length
+        ? "Đang sẵn có " + numbers.format(libraryBgm.length) + " bài trong bgm/. Có thể bấm Thêm nhạc ở trên."
+        : "Bỏ tệp nhạc vào thư mục bgm/ hoặc bấm Thêm nhạc ở trên.";
+    }
   } else {
     status.textContent = field.value.trim() ? "Đang dùng thư mục này."
       : memeTheme.value === "custom" ? "Chọn thư mục hoặc dán đường dẫn." : "Để trống để dùng thư mục chủ đề.";
+  }
+}
+
+function setCustomFolderFiles(kind, files) {
+  if (kind === "photo_sounds") {
+    customSounds = files;
+    if (source) renderComments();
+  } else if (kind === "meme_images") {
+    customMemeImages = files;
+    if (memeTheme.value) renderMemePickers();
+  } else if (kind === "meme_sounds") {
+    customMemeSounds = files;
+    if (memeTheme.value) renderMemePickers();
+  } else if (kind === "bgm") {
+    customBgm = files;
+    renderBgmSelect();
+  }
+}
+
+async function loadCustomMediaFolder(kind, path, {clearOnInvalid = false} = {}) {
+  const fieldMap = {
+    photo_sounds: photoSoundsFolder,
+    meme_images: memeImagesFolder,
+    meme_sounds: memeSoundsFolder,
+    bgm: bgmFolder,
+  };
+  const field = fieldMap[kind];
+  if (!path) {
+    setCustomFolderFiles(kind, []);
+    updateFolderHint(field);
+    return;
+  }
+  try {
+    const result = await api("/api/media-folder", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({kind, choose: false, path})
+    });
+    setCustomFolderFiles(kind, result.files || []);
+    const status = get(field.id + "-status");
+    if (kind === "photo_sounds") {
+      status.textContent = result.count
+        ? numbers.format(result.count) + " tệp phù hợp trong thư mục riêng · " + numbers.format(librarySounds.length) + " tệp trong musics/."
+        : "Thư mục đã chọn chưa có tệp phù hợp.";
+    } else {
+      status.textContent = result.count
+        ? numbers.format(result.count) + " tệp phù hợp trong thư mục đã chọn."
+        : "Thư mục đã chọn chưa có tệp phù hợp.";
+    }
+  } catch (error) {
+    setCustomFolderFiles(kind, []);
+    if (clearOnInvalid) {
+      field.value = "";
+      if (kind === "meme_images" || kind === "meme_sounds") updateMemeStatus();
+      else updateFolderHint(field);
+      saveDraft();
+    } else {
+      get(field.id + "-status").textContent = error.message;
+    }
   }
 }
 
@@ -443,10 +928,19 @@ function folderChanged(field) {
       document.querySelector('input[name="background"][value="sample"]').checked = true;
     }
     updateBackground();
-  } else if (field === photoSoundsFolder) {
-    updateFolderHint(field);
   } else {
-    updateMemeStatus();
+    const kind = field.id.replace(/-folder$/, "").replaceAll("-", "_");
+    clearTimeout(folderTimers[kind]);
+    const value = field.value.trim();
+    if (!value) {
+      setCustomFolderFiles(kind, []);
+      if (kind === "photo_sounds") updateFolderHint(field);
+      else updateMemeStatus();
+    } else {
+      if (kind === "photo_sounds") updateFolderHint(field);
+      else updateMemeStatus();
+      folderTimers[kind] = setTimeout(() => loadCustomMediaFolder(kind, value), 350);
+    }
   }
   markDirty();
 }
@@ -468,7 +962,14 @@ async function chooseFolder(field, button) {
       return;
     }
     field.value = result.path;
-    folderChanged(field);
+    if (kind in {photo_sounds: 1, meme_images: 1, meme_sounds: 1, bgm: 1}) {
+      clearTimeout(folderTimers[kind]);
+      setCustomFolderFiles(kind, result.files || []);
+      if (kind === "meme_images" || kind === "meme_sounds") updateMemeStatus();
+      markDirty();
+    } else {
+      folderChanged(field);
+    }
     status.textContent = result.count ? numbers.format(result.count) + " tệp phù hợp trong thư mục đã chọn."
       : "Thư mục đã chọn chưa có tệp phù hợp.";
   } catch (error) {
@@ -502,14 +1003,19 @@ function pickFile(file) {
 
 function currentEdits() {
   return {text: postText.value, comments: comments.flatMap((item, index) =>
-    item.selected ? [{index, text: item.text}] : [])};
+    item.selected ? [{index, text: item.text, sound: item.sound || ""}] : [])};
 }
 
 function downloadJSON() {
   if (!source) return;
   const edit = currentEdits();
   const documentToSave = {...source, post: {...source.post, text: edit.text},
-    comments: edit.comments.map(({index, text}) => ({...source.comments[index], text}))};
+    comments: edit.comments.map(({index, text, sound}) => {
+      const next = {...source.comments[index], text};
+      if (sound) next.sound = sound;
+      else delete next.sound;
+      return next;
+    })};
   const url = URL.createObjectURL(new Blob([JSON.stringify(documentToSave, null, 2)], {type: "application/json"}));
   const link = document.createElement("a");
   link.href = url;
@@ -556,13 +1062,19 @@ async function render() {
   payload.set("background", background);
   if (background === "folder") payload.set("background_folder", backgroundFolder.value.trim());
   payload.set("photo_sounds_folder", photoSoundsFolder.value.trim());
+  payload.set("bgm", bgmSelect.value);
+  payload.set("bgm_folder", bgmFolder.value.trim());
+  payload.set("bgm_volume", bgmVolume.value);
   payload.set("voice", voice.value);
   if (voiceFallback.checked) payload.set("voice_fallback", "1");
   if (silentOnError.checked) payload.set("silent_on_error", "1");
+  if (transitionSfx.checked) payload.set("transition_sfx", "1");
   payload.set("rate", rate.value);
   payload.set("meme_theme", memeTheme.value);
   payload.set("meme_images_folder", memeImagesFolder.value.trim());
   payload.set("meme_sounds_folder", memeSoundsFolder.value.trim());
+  payload.set("meme_image", memeImageSelect.value);
+  payload.set("meme_sound", memeSoundSelect.value);
   if (background === "upload") payload.set("file", backgroundFile);
   saveDraft();
   busy(true, "render");
@@ -583,19 +1095,48 @@ async function render() {
   }
 }
 
-async function setup() {
+let lastOptionsRefresh = 0;
+
+async function refreshOptions(force = false) {
+  const now = Date.now();
+  if (!force && now - lastOptionsRefresh < 2000) return;
+  lastOptionsRefresh = now;
   try {
     const options = await api("/api/options");
     uploadLimit = options.max_upload_mb;
     memeCounts = options.memes || {};
-    updateMemeStatus();
+    const nextSounds = options.sounds || [];
+    const nextImages = options.meme_images || [];
+    const nextBgm = options.bgm || [];
+    const soundsChanged = JSON.stringify(nextSounds) !== JSON.stringify(librarySounds);
+    const imagesChanged = JSON.stringify(nextImages) !== JSON.stringify(libraryMemeImages);
+    const bgmChanged = JSON.stringify(nextBgm) !== JSON.stringify(libraryBgm);
+    librarySounds = nextSounds;
+    libraryMemeImages = nextImages;
+    libraryBgm = nextBgm;
+    if (force || soundsChanged || imagesChanged) updateMemeStatus();
+    if (force || soundsChanged) {
+      updateFolderHint(photoSoundsFolder);
+      updateBulkSoundOptions();
+      if (source) renderComments();
+    }
+    if (force || bgmChanged) renderBgmSelect();
+    return options;
+  } catch {
+    return null;
+  }
+}
+
+async function setup() {
+  const options = await refreshOptions(true);
+  if (options) {
     get("connection").hidden = false;
     get("library-option").disabled = !options.library_count;
     get("library-count").textContent = options.library_count
       ? numbers.format(options.library_count) + " video trong backgrounds/" : "Chưa có video";
     get("use-session").disabled = !options.has_session;
     if (options.has_session) get("session-hint").textContent = "Đã tìm thấy phiên Threads trên máy.";
-  } catch {
+  } else {
     get("connection").classList.add("offline");
     get("connection").lastChild.textContent = "Mất kết nối";
     get("connection").hidden = false;
@@ -678,8 +1219,66 @@ rate.addEventListener("input", () => { formatRate(); markDirty(); });
 voice.addEventListener("change", markDirty);
 voiceFallback.addEventListener("change", saveDraft);
 silentOnError.addEventListener("change", saveDraft);
-memeTheme.addEventListener("change", () => { updateMemeStatus(); markDirty(); });
-for (const field of [backgroundFolder, photoSoundsFolder, memeImagesFolder, memeSoundsFolder]) {
+transitionSfx.addEventListener("change", markDirty);
+get("transition-sfx-play").addEventListener("click", (e) => {
+  toggleAudioURL("/api/transition-preview", e.currentTarget);
+});
+memeTheme.addEventListener("change", () => {
+  if (!memeImagesFolder.value.trim()) memeImageSelect.value = "";
+  if (!memeSoundsFolder.value.trim()) memeSoundSelect.value = "";
+  updateMemeStatus();
+  markDirty();
+});
+memeImageSelect.addEventListener("change", () => {
+  renderMemeGallery(activeMemePool("image"), memeImageSelect.value);
+  markDirty();
+});
+memeSoundSelect.addEventListener("change", () => {
+  syncMemeSoundPlay();
+  markDirty();
+});
+memeSoundPlay.addEventListener("click", () => toggleSoundPreview(memeSoundSelect.value, memeSoundPlay));
+get("bulk-comment-sound").addEventListener("change", (event) => {
+  const mode = event.target.value;
+  if (!mode) return;
+  assignDistinctSounds(mode);
+  event.target.value = "";
+});
+get("apply-distinct-sounds").addEventListener("click", () => assignDistinctSounds("__distinct__"));
+bgmSelect.addEventListener("change", () => { syncBgmPlay(); markDirty(); });
+bgmVolume.addEventListener("input", () => { formatBgmVolume(); markDirty(); });
+bgmPlay.addEventListener("click", () => {
+  let id = bgmSelect.value;
+  if (id === "__random__") {
+    const pool = activeBgmPool();
+    id = pool.length ? pool[Math.floor(Math.random() * pool.length)].id : "";
+  }
+  toggleAudioURL(id ? "/api/sound-preview?id=" + encodeURIComponent(id) : "", bgmPlay);
+});
+get("bgm-refresh").addEventListener("click", () => refreshOptions(true));
+window.addEventListener("focus", () => { if (!working) refreshOptions(false); });
+bgmUploadBtn.addEventListener("click", () => bgmFile.click());
+bgmFile.addEventListener("change", async () => {
+  const file = bgmFile.files[0];
+  bgmFile.value = "";
+  if (!file) return;
+  const form = new FormData();
+  form.set("file", file);
+  bgmUploadBtn.disabled = true;
+  try {
+    const res = await api("/api/bgm-upload", {method: "POST", body: form});
+    libraryBgm = res.files || [];
+    bgmFolder.value = "";
+    customBgm = [];
+    renderBgmSelect(res.selected);
+    markDirty();
+  } catch (error) {
+    get("bgm-folder-status").textContent = error.message;
+  } finally {
+    bgmUploadBtn.disabled = false;
+  }
+});
+for (const field of [backgroundFolder, photoSoundsFolder, memeImagesFolder, memeSoundsFolder, bgmFolder]) {
   const button = get("choose-" + field.id);
   button.addEventListener("click", () => chooseFolder(field, button));
   field.addEventListener("input", () => folderChanged(field));
@@ -689,4 +1288,5 @@ reducedMotion.addEventListener("change", () => {
   else showPreview();
 });
 formatRate();
+formatBgmVolume();
 setup();

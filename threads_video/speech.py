@@ -1,3 +1,4 @@
+from array import array
 import asyncio
 from base64 import b64decode, b64encode
 from dataclasses import dataclass
@@ -126,13 +127,31 @@ async def fetch_speech(text: str, voice: str, rate: str) -> tuple[bytes, list[tu
     raise AssertionError("Vòng thử Edge TTS kết thúc bất thường.")
 
 
+def trim_trailing_silence(pcm: bytes, pad_seconds: float = 0.06, threshold: int = 200) -> bytes:
+    """Remove trailing Edge TTS silence so post-comment SFX triggers immediately."""
+    samples = array("h")
+    samples.frombytes(pcm)
+    for idx in range(len(samples) - 1, -1, -1):
+        if abs(samples[idx]) > threshold:
+            keep = min(len(samples), idx + 1 + round(pad_seconds * SAMPLE_RATE))
+            if keep < len(samples):
+                fade = min(keep, max(1, round(0.015 * SAMPLE_RATE)))
+                for j in range(keep - fade, keep):
+                    samples[j] = round(samples[j] * ((keep - j) / fade))
+                del samples[keep:]
+            return samples.tobytes()
+    return pcm
+
+
 def decode_speech(audio: bytes, executable: str) -> bytes:
     result = subprocess.run(
         [executable, "-hide_banner", "-loglevel", "error", "-f", "mp3", "-i", "pipe:0",
          "-f", "s16le", "-ac", "1", "-ar", str(SAMPLE_RATE), "pipe:1"],
         input=audio, capture_output=True, check=False,
     )
-    return result.stdout if result.returncode == 0 else b""
+    if result.returncode != 0 or not result.stdout:
+        return b""
+    return trim_trailing_silence(result.stdout)
 
 
 async def synthesize(text: str, voice: str, rate: str, executable: str,
@@ -180,3 +199,29 @@ def write_audio_track(path: Path, clips: list[tuple[int, Narration]], duration: 
             wav.writeframesraw(clip.pcm)
             cursor = byte_offset + len(clip.pcm)
         wav.writeframesraw(bytes(duration * SAMPLES_PER_FRAME * 2 - cursor))
+
+
+def mix_layered_audio(events: list[tuple[int, bytes, float]], duration: int) -> bytes:
+    """Mix overlapping (start_frame, s16le_pcm, gain) events into a single s16le PCM buffer."""
+    total_samples = max(0, duration * SAMPLES_PER_FRAME)
+    if not total_samples or not events:
+        return b""
+    acc = array("i", [0]) * total_samples
+    for start_frame, pcm, gain in events:
+        offset = max(0, start_frame * SAMPLES_PER_FRAME)
+        if offset >= total_samples or not pcm:
+            continue
+        samples = array("h")
+        samples.frombytes(pcm)
+        limit = min(len(samples), total_samples - offset)
+        for i in range(limit):
+            acc[offset + i] += round(samples[i] * gain)
+    out = array("h", (max(-32768, min(32767, value)) for value in acc))
+    return out.tobytes()
+
+
+def write_layered_audio_track(path: Path, events: list[tuple[int, bytes, float]], duration: int) -> None:
+    mixed = mix_layered_audio(events, duration)
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+        wav.writeframesraw(mixed)
